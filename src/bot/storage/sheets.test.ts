@@ -165,6 +165,101 @@ describe("GoogleSheetsStorage", () => {
     });
   });
 
+  describe("pending bank rows", () => {
+    const headers = [
+      "date",
+      "amount",
+      "description",
+      "hash",
+      "comment",
+      "account",
+      "companyId",
+      "status",
+    ];
+    const fakeRow = (values: Record<string, string>, rowNumber: number) => {
+      const data: Record<string, unknown> = { ...values };
+      return {
+        rowNumber,
+        get: jest.fn((k: string) => data[k]),
+        set: jest.fn((k: string, v: unknown) => {
+          data[k] = v;
+        }),
+        save: jest.fn().mockResolvedValue(undefined),
+        delete: jest.fn().mockResolvedValue(undefined),
+      };
+    };
+
+    beforeEach(() => {
+      (mockSheet as any).headerValues = headers;
+    });
+    afterEach(() => {
+      (mockSheet as any).headerValues = [
+        "date",
+        "amount",
+        "description",
+        "hash",
+      ];
+    });
+
+    it("overwrites a pending row with its completed version instead of adding a second row", async () => {
+      const pendingHash =
+        "2026-12-07T22:00:00.000Z_-551.63_העברה מיידית__pagi_511323";
+      const pending = fakeRow(
+        {
+          date: "2026-12-08",
+          amount: "-551.63",
+          description: "העברה מיידית",
+          hash: pendingHash,
+          account: "511323",
+          companyId: "pagi",
+          status: "pending",
+          comment: "",
+        },
+        10,
+      );
+      mockSheet.getRows.mockResolvedValue([pending] as any);
+      mockSheet.getCellsInRange.mockResolvedValue([[pendingHash]]);
+
+      const completed = transactionRow({
+        date: "2026-12-08T22:00:00.000Z",
+        chargedAmount: -551.63,
+        description: "העברה מהחשבון",
+        status: "completed" as any,
+        account: "511323",
+        companyId: "pagi" as any,
+        hash: "2026-12-08T22:00:00.000Z_-551.63_העברה מהחשבון__pagi_511323",
+        uniqueId: "u-completed",
+      });
+      const unrelated = transactionRow({
+        date: "2026-12-08T22:00:00.000Z",
+        chargedAmount: 144,
+        account: "511323",
+        companyId: "pagi" as any,
+        hash: "h-unrelated",
+        uniqueId: "u-unrelated",
+      });
+
+      await storage.saveTransactions([completed, unrelated], async () => {});
+
+      expect(pending.save).toHaveBeenCalledTimes(1);
+      expect(pending.delete).not.toHaveBeenCalled();
+      // only the unrelated transaction is appended
+      expect(mockSheet.addRows).toHaveBeenCalledTimes(1);
+      expect(mockSheet.addRows.mock.calls[0][0]).toHaveLength(1);
+    });
+
+    it("saves as before when reading the rows fails", async () => {
+      mockSheet.getRows.mockRejectedValue(new Error("boom"));
+      const t = transactionRow({
+        companyId: "pagi" as any,
+        hash: "h1",
+        uniqueId: "u1",
+      });
+      await storage.saveTransactions([t], async () => {});
+      expect(mockSheet.addRows.mock.calls[0][0]).toHaveLength(1);
+    });
+  });
+
   describe("canSave", () => {
     it("should return false when GOOGLE_SHEET_ID is missing", () => {
       const configWithoutGoogleSheets: MoneymanConfig = {
